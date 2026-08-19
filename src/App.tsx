@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import {
   ConnectionStatus,
@@ -57,18 +57,20 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
 
-  // Refs
+  // Stable Refs to prevent infinite re-rendering loops
   const socketRef = useRef<Socket | null>(null);
   const webrtcRef = useRef<WebRTCManager | null>(null);
   const timerRef = useRef<number | null>(null);
   const currentSocketIdRef = useRef<string>('');
+  const isInitializingRef = useRef<boolean>(false);
+  const isChatOpenRef = useRef<boolean>(false);
+  isChatOpenRef.current = isChatOpen;
 
   // 1. Initialize Room ID & URL routing on mount
   useEffect(() => {
     let initialRoom = getRoomIdFromUrl();
     if (!initialRoom) {
       initialRoom = generateRoomId();
-      // Update browser URL without reload
       const newUrl = `${window.location.pathname}?room=${initialRoom}`;
       window.history.replaceState({ path: newUrl }, '', newUrl);
     }
@@ -92,191 +94,197 @@ export default function App() {
     };
   }, [connectionStatus]);
 
-  // 3. Initialize WebRTC & Media stream
-  const initializeCall = useCallback(
-    async (targetRoomId: string) => {
-      if (!targetRoomId) return;
+  // 3. Initialize WebRTC & Media stream (Safe from re-render loops)
+  const startCallSession = async (targetRoomId: string) => {
+    if (!targetRoomId || isInitializingRef.current) return;
+    isInitializingRef.current = true;
 
-      setConnectionStatus('requesting-permissions');
-      setPermissionError(null);
-      setIsCallEnded(false);
-      setCallDuration(0);
+    setConnectionStatus('requesting-permissions');
+    setPermissionError(null);
+    setIsCallEnded(false);
+    setCallDuration(0);
 
-      // Create WebRTC Manager
-      const rtcManager = new WebRTCManager({
-        onRemoteStream: (stream, peerSocketId) => {
-          console.log('[WebRTC] Received remote stream from:', peerSocketId);
-          setRemoteStream(stream);
+    // Clean up any existing instances first
+    if (webrtcRef.current) {
+      webrtcRef.current.destroy();
+      webrtcRef.current = null;
+    }
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
+
+    // Create WebRTC Manager
+    const rtcManager = new WebRTCManager({
+      onRemoteStream: (stream, peerSocketId) => {
+        console.log('[WebRTC] Received remote stream from:', peerSocketId);
+        setRemoteStream(stream);
+        setConnectionStatus('connected');
+        sounds.playJoinSound();
+      },
+      onConnectionStateChange: (state, peerSocketId) => {
+        console.log('[WebRTC] Connection state changed:', state, peerSocketId);
+        if (state === 'connected') {
           setConnectionStatus('connected');
-          sounds.playJoinSound();
-        },
-        onConnectionStateChange: (state, peerSocketId) => {
-          console.log('[WebRTC] Connection state changed:', state, peerSocketId);
-          if (state === 'connected') {
-            setConnectionStatus('connected');
-          } else if (state === 'disconnected' || state === 'failed') {
-            if (remoteStream) {
-              setConnectionStatus('disconnected');
-            }
-          }
-        },
-        onIceConnectionStateChange: (state) => {
-          if (state === 'disconnected' || state === 'failed') {
-            console.log('[WebRTC] ICE state:', state);
-          }
-        },
-        onSendSignal: (targetSocketId, signal) => {
-          if (socketRef.current) {
-            socketRef.current.emit('signal', {
-              targetSocketId,
-              signal,
-              fromPeerId: socketRef.current.id,
-            });
-          }
-        },
-        onAudioLevel: (level, isLocal) => {
-          if (isLocal) {
-            setLocalAudioLevel(level);
-          }
-        },
-      });
-
-      webrtcRef.current = rtcManager;
-
-      // Acquire User Media (Camera + Microphone)
-      try {
-        const stream = await rtcManager.getLocalMedia({
-          video: true,
-          audio: true,
-          facingMode: 'user',
-        });
-        setLocalStream(stream);
-        setIsAudioMuted(false);
-        setIsVideoOff(false);
-      } catch (err: any) {
-        console.error('Media permission error:', err);
-        setPermissionError(err.message || 'Camera/Microphone permission denied');
-        setConnectionStatus('error');
-        return;
-      }
-
-      // Connect to Socket.IO Signaling Server
-      setConnectionStatus('joining');
-
-      // Create Socket.IO connection
-      const socket = io({
-        transports: ['websocket', 'polling'],
-        reconnectionAttempts: 10,
-        reconnectionDelay: 1000,
-      });
-
-      socketRef.current = socket;
-
-      socket.on('connect', () => {
-        currentSocketIdRef.current = socket.id || '';
-        console.log('[Socket] Connected with ID:', socket.id);
-
-        // Join Room
-        socket.emit('join-room', {
-          roomId: targetRoomId,
-          peerId: socket.id,
-          userName: 'Anonymous',
-          isAudioMuted: false,
-          isVideoOff: false,
-        });
-      });
-
-      // Existing users in room
-      socket.on('room-users', ({ users }) => {
-        console.log('[Socket] Room users list:', users);
-        if (users.length > 0) {
-          const partner = users[0];
-          setRemoteParticipant(partner);
-          setConnectionStatus('connecting');
-
-          // Initiate WebRTC connection to existing participant
-          rtcManager.createPeerConnection(partner.socketId, true);
-        } else {
+        } else if (state === 'disconnected' || state === 'failed') {
           setConnectionStatus('waiting');
+          setRemoteStream(null);
         }
-      });
+      },
+      onIceConnectionStateChange: (state) => {
+        if (state === 'disconnected' || state === 'failed') {
+          console.log('[WebRTC] ICE state:', state);
+        }
+      },
+      onSendSignal: (targetSocketId, signal) => {
+        if (socketRef.current) {
+          socketRef.current.emit('signal', {
+            targetSocketId,
+            signal,
+            fromPeerId: socketRef.current.id,
+          });
+        }
+      },
+      onAudioLevel: (level, isLocal) => {
+        if (isLocal) {
+          setLocalAudioLevel(level);
+        }
+      },
+    });
 
-      // When a new user joins room
-      socket.on('user-joined', (user: Participant) => {
-        console.log('[Socket] User joined room:', user);
-        setRemoteParticipant(user);
+    webrtcRef.current = rtcManager;
+
+    // Acquire User Media (Camera + Microphone)
+    try {
+      const stream = await rtcManager.getLocalMedia({
+        video: true,
+        audio: true,
+        facingMode: 'user',
+      });
+      setLocalStream(stream);
+      setIsAudioMuted(false);
+      setIsVideoOff(false);
+      setPermissionError(null);
+    } catch (err: any) {
+      console.error('Media permission error:', err);
+      setPermissionError(err.message || 'Camera/Microphone permission denied');
+      setConnectionStatus('error');
+      isInitializingRef.current = false;
+      return;
+    }
+
+    // Connect to Socket.IO Signaling Server
+    setConnectionStatus('joining');
+
+    const socket = io({
+      transports: ['websocket', 'polling'],
+      reconnectionAttempts: 10,
+      reconnectionDelay: 1000,
+    });
+
+    socketRef.current = socket;
+
+    socket.on('connect', () => {
+      currentSocketIdRef.current = socket.id || '';
+      console.log('[Socket] Connected with ID:', socket.id);
+
+      // Join Room
+      socket.emit('join-room', {
+        roomId: targetRoomId,
+        peerId: socket.id,
+        userName: 'Anonymous',
+        isAudioMuted: false,
+        isVideoOff: false,
+      });
+    });
+
+    // Existing users in room
+    socket.on('room-users', ({ users }) => {
+      console.log('[Socket] Room users list:', users);
+      if (users.length > 0) {
+        const partner = users[0];
+        setRemoteParticipant(partner);
         setConnectionStatus('connecting');
-      });
 
-      // WebRTC Signal Forwarding
-      socket.on('signal', async ({ fromSocketId, signal }) => {
-        if (webrtcRef.current) {
-          await webrtcRef.current.handleSignal(fromSocketId, signal);
-        }
-      });
-
-      // Media State changes
-      socket.on('user-toggle-audio', ({ isAudioMuted }) => {
-        setRemoteParticipant((prev) => (prev ? { ...prev, isAudioMuted } : null));
-      });
-
-      socket.on('user-toggle-video', ({ isVideoOff }) => {
-        setRemoteParticipant((prev) => (prev ? { ...prev, isVideoOff } : null));
-      });
-
-      // In-call Chat
-      socket.on('new-chat', (msg: ChatMessage) => {
-        setChatMessages((prev) => [...prev, msg]);
-        sounds.playMessageSound();
-        if (!isChatOpen && msg.senderSocketId !== currentSocketIdRef.current) {
-          setUnreadChatCount((prev) => prev + 1);
-        }
-      });
-
-      // Floating Reactions
-      socket.on('receive-reaction', ({ emoji, senderName, id }) => {
-        const randomX = Math.floor(Math.random() * 70) + 15; // 15% - 85%
-        setFloatingReactions((prev) => [
-          ...prev,
-          {
-            id: id || `${Date.now()}-${Math.random()}`,
-            emoji,
-            senderName,
-            xPosition: randomX,
-          },
-        ]);
-      });
-
-      // User Left Room
-      socket.on('user-left', ({ socketId }) => {
-        console.log('[Socket] User left:', socketId);
-        if (webrtcRef.current) {
-          webrtcRef.current.closePeerConnection(socketId);
-        }
-        setRemoteStream(null);
-        setRemoteParticipant(null);
+        // Initiate WebRTC connection to existing participant
+        rtcManager.createPeerConnection(partner.socketId, true);
+      } else {
         setConnectionStatus('waiting');
-        sounds.playLeaveSound();
-      });
+      }
+    });
 
-      socket.on('disconnect', () => {
-        console.log('[Socket] Disconnected from server');
-        if (connectionStatus === 'connected') {
-          setConnectionStatus('disconnected');
-        }
-      });
-    },
-    [isChatOpen, remoteStream, connectionStatus]
-  );
+    // When a new user joins room
+    socket.on('user-joined', (user: Participant) => {
+      console.log('[Socket] User joined room:', user);
+      setRemoteParticipant(user);
+      setConnectionStatus('connecting');
+    });
 
-  // Trigger call connection once room ID is available
+    // WebRTC Signal Forwarding
+    socket.on('signal', async ({ fromSocketId, signal }) => {
+      if (webrtcRef.current) {
+        await webrtcRef.current.handleSignal(fromSocketId, signal);
+      }
+    });
+
+    // Media State changes
+    socket.on('user-toggle-audio', ({ isAudioMuted }) => {
+      setRemoteParticipant((prev) => (prev ? { ...prev, isAudioMuted } : null));
+    });
+
+    socket.on('user-toggle-video', ({ isVideoOff }) => {
+      setRemoteParticipant((prev) => (prev ? { ...prev, isVideoOff } : null));
+    });
+
+    // In-call Chat
+    socket.on('new-chat', (msg: ChatMessage) => {
+      setChatMessages((prev) => [...prev, msg]);
+      sounds.playMessageSound();
+      if (!isChatOpenRef.current && msg.senderSocketId !== currentSocketIdRef.current) {
+        setUnreadChatCount((prev) => prev + 1);
+      }
+    });
+
+    // Floating Reactions
+    socket.on('receive-reaction', ({ emoji, senderName, id }) => {
+      const randomX = Math.floor(Math.random() * 70) + 15; // 15% - 85%
+      setFloatingReactions((prev) => [
+        ...prev,
+        {
+          id: id || `${Date.now()}-${Math.random()}`,
+          emoji,
+          senderName,
+          xPosition: randomX,
+        },
+      ]);
+    });
+
+    // User Left Room
+    socket.on('user-left', ({ socketId }) => {
+      console.log('[Socket] User left:', socketId);
+      if (webrtcRef.current) {
+        webrtcRef.current.closePeerConnection(socketId);
+      }
+      setRemoteStream(null);
+      setRemoteParticipant(null);
+      setConnectionStatus('waiting');
+      sounds.playLeaveSound();
+    });
+
+    socket.on('disconnect', () => {
+      console.log('[Socket] Disconnected from server');
+    });
+
+    isInitializingRef.current = false;
+  };
+
+  // Run call initialization once when roomId is set
   useEffect(() => {
     if (roomId) {
-      initializeCall(roomId);
+      startCallSession(roomId);
     }
 
     return () => {
-      // Cleanup on unmount
       if (webrtcRef.current) {
         webrtcRef.current.destroy();
       }
@@ -284,7 +292,7 @@ export default function App() {
         socketRef.current.disconnect();
       }
     };
-  }, [roomId, initializeCall]);
+  }, [roomId]);
 
   // Controls Handlers
   const handleToggleAudio = () => {
@@ -394,7 +402,8 @@ export default function App() {
 
   const handleRejoin = () => {
     setIsCallEnded(false);
-    initializeCall(roomId);
+    isInitializingRef.current = false;
+    startCallSession(roomId);
   };
 
   const handleNewCall = () => {
@@ -437,9 +446,9 @@ export default function App() {
   return (
     <div
       id="video-call-app-root"
-      className="relative w-screen h-screen overflow-hidden bg-slate-950 text-white flex flex-col select-none"
+      className="fixed inset-0 w-screen h-screen overflow-hidden bg-black text-white select-none flex flex-col"
     >
-      {/* 1. Top Header */}
+      {/* 1. WhatsApp Floating Minimal Header */}
       <Header
         roomId={roomId}
         connectionStatus={connectionStatus}
@@ -453,18 +462,18 @@ export default function App() {
         isCallActive={isPartnerConnected}
       />
 
-      {/* 2. Main Stage Video Canvas */}
+      {/* 2. Main WhatsApp Video Canvas */}
       <main
         id="video-stage-canvas"
-        className="relative flex-1 w-full h-full pt-14 pb-20 md:pb-24 px-2 md:px-4 flex items-center justify-center overflow-hidden"
+        className="relative w-full h-full flex-1 overflow-hidden"
       >
-        {/* Waiting for partner screen */}
+        {/* SCENARIO A: Waiting for partner (My video is full screen in background + floating WhatsApp invite card) */}
         {!isPartnerConnected && (
-          <div className="relative w-full h-full max-w-4xl max-h-[85vh] flex flex-col md:flex-row items-center justify-center gap-4 p-2">
-            {/* Local Preview Tile */}
-            <div className="w-full md:w-1/2 h-64 sm:h-80 md:h-full max-h-[500px]">
+          <div className="relative w-full h-full">
+            {/* Full-Screen Local Video Background */}
+            <div className="absolute inset-0 w-full h-full">
               <VideoTile
-                id="waiting-local-preview"
+                id="waiting-local-fullscreen"
                 stream={localStream}
                 userName="You (Local)"
                 isLocal={true}
@@ -472,11 +481,15 @@ export default function App() {
                 isVideoOff={isVideoOff}
                 isMirrored={true}
                 audioLevel={localAudioLevel}
+                isFullScreen={true}
               />
             </div>
 
-            {/* Prominent Invite / WhatsApp Share Card */}
-            <div className="w-full md:w-1/2 flex items-center justify-center">
+            {/* Dark overlay for readability */}
+            <div className="absolute inset-0 bg-black/30 backdrop-blur-[2px] pointer-events-none" />
+
+            {/* Floating Invite Card (WhatsApp Direct Share) */}
+            <div className="absolute inset-0 flex items-center justify-center p-4 z-20 pointer-events-auto">
               <ShareCard
                 roomId={roomId}
                 language={language}
@@ -486,111 +499,76 @@ export default function App() {
           </div>
         )}
 
-        {/* Active Connected Call Screen */}
+        {/* SCENARIO B: GF / Partner is Connected (WhatsApp Style: GF is Full Screen, My Face in Top-Right Corner) */}
         {isPartnerConnected && (
-          <>
-            {/* Mode A: Picture-in-Picture Mode */}
-            {viewMode === 'pip' && (
-              <div className="relative w-full h-full max-w-6xl max-h-[90vh] flex items-center justify-center">
-                {/* Primary Large Video (Remote or Local if swapped) */}
-                <div className="w-full h-full">
-                  <VideoTile
-                    id="primary-video-tile"
-                    stream={isSwappedView ? localStream : remoteStream}
-                    userName={
-                      isSwappedView
-                        ? 'You'
-                        : remoteParticipant?.userName || 'Partner'
-                    }
-                    isLocal={isSwappedView}
-                    isAudioMuted={
-                      isSwappedView
-                        ? isAudioMuted
-                        : remoteParticipant?.isAudioMuted || false
-                    }
-                    isVideoOff={
-                      isSwappedView
-                        ? isVideoOff
-                        : remoteParticipant?.isVideoOff || false
-                    }
-                    isMirrored={isSwappedView}
-                    audioLevel={
-                      isSwappedView ? localAudioLevel : remoteAudioLevel
-                    }
-                    onDoubleClick={() => setIsSwappedView(!isSwappedView)}
-                  />
-                </div>
+          <div className="relative w-full h-full">
+            {/* 1. Full Screen Main Video (GF / Remote Face by default, or swapped) */}
+            <div className="absolute inset-0 w-full h-full">
+              <VideoTile
+                id="whatsapp-primary-video-fullscreen"
+                stream={isSwappedView ? localStream : remoteStream}
+                userName={
+                  isSwappedView
+                    ? 'You'
+                    : remoteParticipant?.userName || 'Partner (GF)'
+                }
+                isLocal={isSwappedView}
+                isAudioMuted={
+                  isSwappedView
+                    ? isAudioMuted
+                    : remoteParticipant?.isAudioMuted || false
+                }
+                isVideoOff={
+                  isSwappedView
+                    ? isVideoOff
+                    : remoteParticipant?.isVideoOff || false
+                }
+                isMirrored={isSwappedView}
+                audioLevel={
+                  isSwappedView ? localAudioLevel : remoteAudioLevel
+                }
+                isFullScreen={true}
+                onDoubleClick={() => setIsSwappedView(!isSwappedView)}
+              />
+            </div>
 
-                {/* Floating Corner Video Tile (Tap to Swap Primary) */}
-                <div
-                  className="absolute bottom-4 right-4 z-20 transition-all duration-300 transform active:scale-95"
-                  onClick={() => setIsSwappedView(!isSwappedView)}
-                >
-                  <VideoTile
-                    id="floating-pip-tile"
-                    stream={isSwappedView ? remoteStream : localStream}
-                    userName={
-                      isSwappedView
-                        ? remoteParticipant?.userName || 'Partner'
-                        : 'You'
-                    }
-                    isLocal={!isSwappedView}
-                    isAudioMuted={
-                      isSwappedView
-                        ? remoteParticipant?.isAudioMuted || false
-                        : isAudioMuted
-                    }
-                    isVideoOff={
-                      isSwappedView
-                        ? remoteParticipant?.isVideoOff || false
-                        : isVideoOff
-                    }
-                    isMirrored={!isSwappedView}
-                    audioLevel={
-                      isSwappedView ? remoteAudioLevel : localAudioLevel
-                    }
-                    isFloating={true}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Mode B: Equal Grid Layout */}
-            {viewMode === 'grid' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 w-full h-full max-w-6xl max-h-[90vh] p-2">
-                {/* Local Video */}
-                <div className="w-full h-full min-h-0">
-                  <VideoTile
-                    id="grid-local-video"
-                    stream={localStream}
-                    userName="You"
-                    isLocal={true}
-                    isAudioMuted={isAudioMuted}
-                    isVideoOff={isVideoOff}
-                    isMirrored={true}
-                    audioLevel={localAudioLevel}
-                  />
-                </div>
-
-                {/* Remote Video */}
-                <div className="w-full h-full min-h-0">
-                  <VideoTile
-                    id="grid-remote-video"
-                    stream={remoteStream}
-                    userName={remoteParticipant?.userName || 'Partner'}
-                    isLocal={false}
-                    isAudioMuted={remoteParticipant?.isAudioMuted || false}
-                    isVideoOff={remoteParticipant?.isVideoOff || false}
-                    audioLevel={remoteAudioLevel}
-                  />
-                </div>
-              </div>
-            )}
-          </>
+            {/* 2. Top-Right Floating PiP Video (My Face by default - Tap to swap) */}
+            <div
+              className="absolute top-16 right-4 sm:top-20 sm:right-6 z-30 transition-transform duration-200 active:scale-95"
+              onClick={() => setIsSwappedView(!isSwappedView)}
+              title="Tap to swap screens"
+            >
+              <VideoTile
+                id="whatsapp-floating-corner-face"
+                stream={isSwappedView ? remoteStream : localStream}
+                userName={
+                  isSwappedView
+                    ? remoteParticipant?.userName || 'Partner'
+                    : 'You'
+                }
+                isLocal={!isSwappedView}
+                isAudioMuted={
+                  isSwappedView
+                    ? remoteParticipant?.isAudioMuted || false
+                    : isAudioMuted
+                }
+                isVideoOff={
+                  isSwappedView
+                    ? remoteParticipant?.isVideoOff || false
+                    : isVideoOff
+                }
+                isMirrored={!isSwappedView}
+                audioLevel={
+                  isSwappedView ? remoteAudioLevel : localAudioLevel
+                }
+                isFloating={true}
+              />
+            </div>
+          </div>
         )}
       </main>
 
-      {/* 3. Floating Bottom Control Dock */}
+      {/* 3. Floating Bottom Control Dock (WhatsApp Style) */}
       <CallControls
         isAudioMuted={isAudioMuted}
         isVideoOff={isVideoOff}
@@ -646,7 +624,10 @@ export default function App() {
         isOpen={permissionError !== null}
         errorMessage={permissionError || ''}
         language={language}
-        onRetry={() => initializeCall(roomId)}
+        onRetry={() => {
+          isInitializingRef.current = false;
+          startCallSession(roomId);
+        }}
       />
     </div>
   );

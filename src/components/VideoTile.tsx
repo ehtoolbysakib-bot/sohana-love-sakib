@@ -2,10 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   MicOff,
   VideoOff,
-  Maximize2,
-  Minimize2,
   Volume2,
-  VolumeX,
   User,
   Sparkles,
 } from 'lucide-react';
@@ -21,6 +18,7 @@ interface VideoTileProps {
   isMirrored?: boolean;
   audioLevel?: number; // 0 - 100
   isFloating?: boolean;
+  isFullScreen?: boolean;
   onClick?: () => void;
   onDoubleClick?: () => void;
 }
@@ -36,6 +34,7 @@ export const VideoTile: React.FC<VideoTileProps> = ({
   isMirrored = false,
   audioLevel = 0,
   isFloating = false,
+  isFullScreen = false,
   onClick,
   onDoubleClick,
 }) => {
@@ -66,14 +65,20 @@ export const VideoTile: React.FC<VideoTileProps> = ({
       id={id}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
-      className={`relative overflow-hidden rounded-2xl md:rounded-3xl bg-slate-900 border transition-all duration-300 select-none shadow-2xl ${
-        isActivelySpeaking
-          ? 'border-emerald-400 ring-4 ring-emerald-500/30'
-          : 'border-white/10 hover:border-white/20'
-      } ${
-        isFloating
-          ? 'w-28 h-40 sm:w-36 sm:h-52 md:w-44 md:h-64 shadow-2xl cursor-pointer hover:scale-105 active:scale-95'
-          : 'w-full h-full'
+      className={`relative overflow-hidden select-none transition-all duration-300 ${
+        isFullScreen
+          ? 'w-full h-full bg-slate-950'
+          : isFloating
+          ? `w-28 h-40 sm:w-36 sm:h-52 md:w-44 md:h-64 rounded-2xl sm:rounded-3xl border-2 shadow-2xl cursor-pointer hover:scale-105 active:scale-95 z-20 ${
+              isActivelySpeaking
+                ? 'border-emerald-400 ring-4 ring-emerald-500/40'
+                : 'border-white/30 hover:border-white/50 bg-slate-900/90 backdrop-blur-md'
+            }`
+          : `w-full h-full rounded-2xl md:rounded-3xl border bg-slate-900 shadow-2xl ${
+              isActivelySpeaking
+                ? 'border-emerald-400 ring-4 ring-emerald-500/30'
+                : 'border-white/10'
+            }`
       }`}
     >
       {/* Video Element */}
@@ -89,10 +94,10 @@ export const VideoTile: React.FC<VideoTileProps> = ({
 
       {/* Video Off Fallback Avatar */}
       {isVideoOff && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-b from-slate-800 to-slate-950 p-4 text-center">
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-b from-slate-900 via-slate-950 to-black p-4 text-center">
           <div className="relative">
             <div
-              className={`w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full bg-gradient-to-tr from-slate-700 to-slate-600 border-2 border-white/20 flex items-center justify-center text-white shadow-xl transition-transform ${
+              className={`w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full bg-gradient-to-tr from-emerald-800 to-slate-800 border-2 border-white/20 flex items-center justify-center text-white shadow-xl transition-transform ${
                 isActivelySpeaking ? 'scale-110 ring-4 ring-emerald-400/50' : ''
               }`}
             >
@@ -106,7 +111,7 @@ export const VideoTile: React.FC<VideoTileProps> = ({
               </span>
             )}
           </div>
-          <p className="mt-2 text-xs sm:text-sm font-medium text-slate-300 truncate max-w-[80%]">
+          <p className="mt-2 text-xs sm:text-sm font-semibold text-slate-200 truncate max-w-[80%]">
             {userName}
           </p>
           <span className="text-[10px] text-slate-400 font-mono mt-0.5">
@@ -115,21 +120,25 @@ export const VideoTile: React.FC<VideoTileProps> = ({
         </div>
       )}
 
-      {/* Top Left Info & Mute Badge */}
-      <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 pointer-events-none">
-        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md border border-white/10 text-white text-[11px] font-medium shadow-sm">
+      {/* Info Badge (Name & Mute Status) */}
+      <div
+        className={`absolute z-10 flex items-center gap-1.5 pointer-events-none ${
+          isFloating ? 'bottom-2 left-2' : 'top-3 left-3'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white text-[11px] font-medium shadow-md">
           {isAudioMuted ? (
             <MicOff className="w-3 h-3 text-rose-400" />
           ) : (
             <span
               className={`w-2 h-2 rounded-full ${
-                isActivelySpeaking ? 'bg-emerald-400 animate-ping' : 'bg-slate-400'
+                isActivelySpeaking ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'
               }`}
             />
           )}
-          <span className="truncate max-w-[100px] sm:max-w-[140px]">{userName}</span>
+          <span className="truncate max-w-[90px] sm:max-w-[120px]">{userName}</span>
           {isLocal && (
-            <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-semibold uppercase">
+            <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/30 text-emerald-300 font-bold uppercase">
               You
             </span>
           )}
