@@ -22,6 +22,7 @@ import { ReactionOverlay } from './components/ReactionOverlay';
 import { PermissionModal } from './components/PermissionModal';
 import { DeviceSettingsModal } from './components/DeviceSettingsModal';
 import { EndCallView } from './components/EndCallView';
+import { CustomPermissionDialog } from './components/CustomPermissionDialog';
 
 export default function App() {
   // Room and Identity State
@@ -32,6 +33,7 @@ export default function App() {
   const [callDuration, setCallDuration] = useState<number>(0);
   const [isCallEnded, setIsCallEnded] = useState<boolean>(false);
   const [finalDuration, setFinalDuration] = useState<number>(0);
+  const [showCustomPrompt, setShowCustomPrompt] = useState<boolean>(true);
 
   // Media & Controls State
   const [isAudioMuted, setIsAudioMuted] = useState(false);
@@ -94,10 +96,11 @@ export default function App() {
     };
   }, [connectionStatus]);
 
-  // 3. Initialize WebRTC & Media stream (Safe from re-render loops)
+  // 3. Initialize WebRTC & Media stream
   const startCallSession = async (targetRoomId: string) => {
     if (!targetRoomId || isInitializingRef.current) return;
     isInitializingRef.current = true;
+    setShowCustomPrompt(false);
 
     setConnectionStatus('requesting-permissions');
     setPermissionError(null);
@@ -278,22 +281,6 @@ export default function App() {
     isInitializingRef.current = false;
   };
 
-  // Run call initialization once when roomId is set
-  useEffect(() => {
-    if (roomId) {
-      startCallSession(roomId);
-    }
-
-    return () => {
-      if (webrtcRef.current) {
-        webrtcRef.current.destroy();
-      }
-      if (socketRef.current) {
-        socketRef.current.disconnect();
-      }
-    };
-  }, [roomId]);
-
   // Controls Handlers
   const handleToggleAudio = () => {
     if (webrtcRef.current) {
@@ -412,6 +399,7 @@ export default function App() {
     const newUrl = `${window.location.pathname}?room=${newRoom}`;
     window.history.replaceState({ path: newUrl }, '', newUrl);
     setIsCallEnded(false);
+    setShowCustomPrompt(true);
   };
 
   const handleDeviceChange = async (audioDeviceId?: string, videoDeviceId?: string) => {
@@ -467,7 +455,7 @@ export default function App() {
         id="video-stage-canvas"
         className="relative w-full h-full flex-1 overflow-hidden"
       >
-        {/* SCENARIO A: Waiting for partner (My video is full screen in background + floating WhatsApp invite card) */}
+        {/* SCENARIO A: Waiting for partner */}
         {!isPartnerConnected && (
           <div className="relative w-full h-full">
             {/* Full-Screen Local Video Background */}
@@ -499,10 +487,10 @@ export default function App() {
           </div>
         )}
 
-        {/* SCENARIO B: GF / Partner is Connected (WhatsApp Style: GF is Full Screen, My Face in Top-Right Corner) */}
+        {/* SCENARIO B: GF / Partner is Connected */}
         {isPartnerConnected && (
           <div className="relative w-full h-full">
-            {/* 1. Full Screen Main Video (GF / Remote Face by default, or swapped) */}
+            {/* 1. Full Screen Main Video (GF / Remote Face) */}
             <div className="absolute inset-0 w-full h-full">
               <VideoTile
                 id="whatsapp-primary-video-fullscreen"
@@ -532,7 +520,7 @@ export default function App() {
               />
             </div>
 
-            {/* 2. Top-Right Floating PiP Video (My Face by default - Tap to swap) */}
+            {/* 2. Top-Right Floating PiP Video (My Face) */}
             <div
               className="absolute top-16 right-4 sm:top-20 sm:right-6 z-30 transition-transform duration-200 active:scale-95"
               onClick={() => setIsSwappedView(!isSwappedView)}
@@ -568,7 +556,7 @@ export default function App() {
         )}
       </main>
 
-      {/* 3. Floating Bottom Control Dock (WhatsApp Style) */}
+      {/* 3. Floating Bottom Control Dock */}
       <CallControls
         isAudioMuted={isAudioMuted}
         isVideoOff={isVideoOff}
@@ -619,7 +607,14 @@ export default function App() {
         onDeviceChange={handleDeviceChange}
       />
 
-      {/* 8. Permission Denied Modal */}
+      {/* 8. Custom Initial Permission Dialog (Yes / অনুমতি দিন Button) */}
+      <CustomPermissionDialog
+        isOpen={showCustomPrompt}
+        language={language}
+        onGrant={() => startCallSession(roomId)}
+      />
+
+      {/* 9. Permission Denied Modal (Troubleshooting) */}
       <PermissionModal
         isOpen={permissionError !== null}
         errorMessage={permissionError || ''}
