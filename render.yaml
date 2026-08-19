@@ -1,0 +1,14 @@
+services:
+  # Render Web Service (Node.js + Express + Socket.IO + React Vite Frontend)
+  - type: web
+    name: p2p-video-calling-app
+    env: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
